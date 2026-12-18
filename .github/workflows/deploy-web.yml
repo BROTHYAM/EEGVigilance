@@ -92,12 +92,16 @@ jobs:
             root=/home/data-visualization/finalProject
             archive="$root/eegvigilance-web-${{ github.run_id }}-${{ github.run_attempt }}.tar.gz"
             candidate="$root/frontend-new-${{ github.run_id }}-${{ github.run_attempt }}"
-            backup="$root/frontend-old-${{ github.run_id }}-${{ github.run_attempt }}"
+            backup="$root/frontend-previous"
             current="$root/frontend"
 
             test -f "$archive" || { echo 'Frontend archive is missing.' >&2; exit 1; }
             if [ -e "$candidate" ] || [ -L "$candidate" ] || [ -e "$backup" ] || [ -L "$backup" ]; then
               echo 'Deployment paths already exist; inspect them before retrying.' >&2
+              exit 1
+            fi
+            if [ -L "$current" ] || { [ -e "$current" ] && [ ! -d "$current" ]; }; then
+              echo 'The frontend path must be a directory, not a symlink or file.' >&2
               exit 1
             fi
             mkdir "$candidate"
@@ -123,8 +127,8 @@ jobs:
             mv "$candidate" "$current"
             promoted=true
             trap - EXIT
-            rm -f "$archive"
             if [ "$moved" = true ]; then
-              echo "Previous frontend retained at $backup"
+              rm -rf -- /home/data-visualization/finalProject/frontend-previous
             fi
+            rm -f "$archive"
             echo "Frontend deployed to $current"
