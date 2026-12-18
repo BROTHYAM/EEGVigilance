@@ -1,0 +1,16 @@
+.vs/
+**/bin/
+**/obj/
+*.user
+publish/
+**/node_modules/
+.env
+.env.*
+**/.env
+**/.env.*
+**/*.env
+**/SeedData/**/*.json
+**/recordings.json
+**/eeg_features.json
+**/perclos.json
+**/dataset_metadata.json
