@@ -57,3 +57,19 @@ docker run -d --name eegvigilance-api --restart unless-stopped --env-file /etc/e
 An environment file keeps the URI out of the image and command history, but Docker administrators can inspect container environment variables. Protect Docker access and the file. The API is bound to the host loopback interface in this example; use a reverse proxy with HTTPS to expose it. Configure forwarded headers and trusted proxy addresses before relying on proxy-terminated HTTPS. Permit the server's outbound IP in Atlas and grant the database user only the required permissions.
 
 The existing `/weatherforecast` route can be used as an HTTP startup smoke test at `http://127.0.0.1:5080/weatherforecast`; it does not test MongoDB connectivity. No import is run at startup. See the import commands above for validation and database verification. The local JSON source files are excluded from the Docker context and publication.
+
+## GitHub Actions deployment
+
+`.github/workflows/deploy-api.yml` deploys the API on changes to the API, Shared, Docker context configuration or workflow on `master`; it can also be started manually. It builds and smoke-tests the image on GitHub, uploads a run-specific image archive through SSH and binds the API to `127.0.0.1:5091` on CentOS. The existing Nginx server must proxy to that address. Configure these repository secrets in GitHub Actions:
+
+- `SERVER_HOST`: SSH hostname or IP address.
+- `SERVER_USER`: SSH user with permission to write to `/home/data-visualization/finalProject` and use Docker.
+- `SERVER_SSH_KEY`: private SSH key for that account.
+
+The SSH actions do not verify the server's host key in this configuration, leaving deployments vulnerable to server impersonation or interception. The client SSH key authenticates the user, not the server. Configure a verified host fingerprint if server authentication is required.
+
+Before deploying, create `/home/data-visualization/finalProject/api.env` on the server with `MongoSettings__ConnectionString` and optionally `MongoSettings__Database`, as described above. Set restrictive ownership and permissions so only the deployment account or root can read it; the deployment user must be able to read it. Do not put this file or the SSH key in Git. Docker access is effectively root-equivalent and must be restricted to trusted administrators. Allow the server's outbound IP in Atlas and ensure port 5091 is available on localhost.
+
+The SSH account needs Docker and `curl`, and the server must accept SSH connections from the GitHub-hosted runner. Verify its CPU architecture is compatible with the image built on `ubuntu-latest` and use a supported Docker version. The workflow retains the previous container until the new one responds to `/weatherforecast`, and attempts to restore it if startup fails. That endpoint only tests API startup, not MongoDB access. A stale candidate or backup container blocks deployment until an administrator inspects it. Archives from failed deployments and old image tags may require manual cleanup after inspection.
+
+CentOS 7 is end-of-life; plan migration to a supported OS. The workflow deploys only the API; frontend publication, HTTPS, trusted proxy configuration and MongoDB connectivity checks remain separate.

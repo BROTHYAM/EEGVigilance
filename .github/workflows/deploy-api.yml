@@ -1,0 +1,147 @@
+name: Deploy API Docker to CentOS
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'EEGVigilance.Api/**'
+      - 'EEGVigilance.Shared/**'
+      - '.dockerignore'
+      - '.github/workflows/deploy-api.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-eegvigilance-api
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check deployment configuration
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+        run: |
+          for name in SERVER_HOST SERVER_USER SERVER_SSH_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "Missing deployment configuration: $name" >&2
+              exit 1
+            fi
+          done
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build --pull -f EEGVigilance.Api/Dockerfile -t eegvigilance-api:${{ github.sha }} .
+
+      - name: Check image startup
+        run: |
+          set -eu
+          trap 'docker rm -f eegvigilance-api-smoke >/dev/null 2>&1 || true' EXIT
+          docker run -d --name eegvigilance-api-smoke \
+            -e MongoSettings__ConnectionString=mongodb://127.0.0.1:27017 \
+            -p 127.0.0.1:18080:8080 eegvigilance-api:${{ github.sha }} >/dev/null
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:18080/weatherforecast >/dev/null; then
+              echo 'Docker image started successfully.'
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs eegvigilance-api-smoke
+          echo 'Docker image failed its startup check.' >&2
+          exit 1
+
+      - name: Save Docker image
+        run: docker save eegvigilance-api:${{ github.sha }} | gzip > eegvigilance-api-${{ github.run_id }}-${{ github.run_attempt }}.tar.gz
+
+      - name: Upload Docker image
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
+          command_timeout: 20m
+          source: eegvigilance-api-${{ github.run_id }}-${{ github.run_attempt }}.tar.gz
+          target: /home/data-visualization/finalProject/
+
+      - name: Deploy and check API
+        uses: appleboy/ssh-action@v1.0.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
+          command_timeout: 15m
+          script: |
+            set -eu
+            archive=/home/data-visualization/finalProject/eegvigilance-api-${{ github.run_id }}-${{ github.run_attempt }}.tar.gz
+            env_file=/home/data-visualization/finalProject/api.env
+            image=eegvigilance-api:${{ github.sha }}
+            name=eegvigilance-api
+            candidate=eegvigilance-api-candidate
+            backup=eegvigilance-api-previous
+
+            test -r "$env_file" || { echo 'Cannot read the API environment file.' >&2; exit 1; }
+            grep -q '^MongoSettings__ConnectionString=.' "$env_file" || { echo 'MongoDB connection string is missing from the environment file.' >&2; exit 1; }
+            command -v curl >/dev/null
+            docker info >/dev/null
+            if docker inspect "$candidate" >/dev/null 2>&1 || docker inspect "$backup" >/dev/null 2>&1; then
+              echo 'A candidate or backup container already exists; inspect it before retrying.' >&2
+              exit 1
+            fi
+            docker load -i "$archive"
+            docker create --name "$candidate" --restart unless-stopped --env-file "$env_file" -p 127.0.0.1:5091:8080 "$image" >/dev/null
+
+            moved=false
+            promoted=false
+            was_running=false
+            rollback() {
+              echo 'Deployment failed; restoring the previous container when available.' >&2
+              docker rm -f "$candidate" >/dev/null 2>&1 || true
+              if [ "$promoted" = true ]; then
+                docker rm -f "$name" >/dev/null 2>&1 || true
+              fi
+              if [ "$moved" = true ]; then
+                if docker rename "$backup" "$name"; then
+                  if [ "$was_running" = true ]; then docker start "$name" >/dev/null || echo 'Could not restart the previous container.' >&2; fi
+                else
+                  echo 'Could not restore the previous container name.' >&2
+                fi
+              fi
+            }
+            trap rollback EXIT
+            if docker inspect "$name" >/dev/null 2>&1; then
+              was_running=$(docker inspect --format '{{.State.Running}}' "$name")
+              docker rename "$name" "$backup"
+              moved=true
+              if [ "$was_running" = true ]; then docker stop "$backup" >/dev/null; fi
+            fi
+            docker rename "$candidate" "$name"
+            promoted=true
+            docker start "$name" >/dev/null
+            ready=false
+            for attempt in $(seq 1 30); do
+              if curl --fail --silent --show-error --max-time 2 http://127.0.0.1:5091/weatherforecast >/dev/null 2>&1; then
+                ready=true
+                break
+              fi
+              sleep 2
+            done
+            if [ "$ready" != true ]; then
+              echo 'API did not respond on port 5091.' >&2
+              exit 1
+            fi
+            trap - EXIT
+            if [ "$moved" = true ]; then docker rm "$backup" >/dev/null; fi
+            rm -f "$archive"
+            echo 'API deployed and responding on 127.0.0.1:5091.'
