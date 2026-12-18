@@ -1,0 +1,130 @@
+name: Deploy Blazor WebAssembly to CentOS
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'EEGVigilance.Web/**'
+      - 'EEGVigilance.Shared/**'
+      - '.github/workflows/deploy-web.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-eegvigilance-web
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check deployment configuration
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+        run: |
+          for name in SERVER_HOST SERVER_USER SERVER_SSH_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "Missing deployment configuration: $name" >&2
+              exit 1
+            fi
+          done
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: EEGVigilance.Web/package-lock.json
+
+      - name: Build Tailwind CSS
+        working-directory: EEGVigilance.Web
+        run: |
+          npm ci
+          npm run build:css
+
+      - name: Publish Blazor WebAssembly
+        run: dotnet publish EEGVigilance.Web/EEGVigilance.Web.csproj -c Release -o "${{ runner.temp }}/eegvigilance-web-publish"
+
+      - name: Package published site
+        run: |
+          set -eu
+          root="${{ runner.temp }}/eegvigilance-web-publish/wwwroot"
+          test -f "$root/index.html"
+          test -f "$root/css/tailwind.generated.css"
+          test -d "$root/_framework"
+          tar -C "$root" -czf "eegvigilance-web-${{ github.run_id }}-${{ github.run_attempt }}.tar.gz" .
+
+      - name: Upload published site
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
+          command_timeout: 20m
+          source: eegvigilance-web-${{ github.run_id }}-${{ github.run_attempt }}.tar.gz
+          target: /home/data-visualization/finalProject/
+
+      - name: Deploy published site
+        uses: appleboy/ssh-action@v1.0.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
+          command_timeout: 15m
+          script: |
+            set -eu
+            root=/home/data-visualization/finalProject
+            archive="$root/eegvigilance-web-${{ github.run_id }}-${{ github.run_attempt }}.tar.gz"
+            candidate="$root/frontend-new-${{ github.run_id }}-${{ github.run_attempt }}"
+            backup="$root/frontend-old-${{ github.run_id }}-${{ github.run_attempt }}"
+            current="$root/frontend"
+
+            test -f "$archive" || { echo 'Frontend archive is missing.' >&2; exit 1; }
+            if [ -e "$candidate" ] || [ -L "$candidate" ] || [ -e "$backup" ] || [ -L "$backup" ]; then
+              echo 'Deployment paths already exist; inspect them before retrying.' >&2
+              exit 1
+            fi
+            mkdir "$candidate"
+            tar -xzf "$archive" -C "$candidate" --no-same-owner --no-same-permissions
+            test -f "$candidate/index.html"
+            test -f "$candidate/css/tailwind.generated.css"
+            test -d "$candidate/_framework"
+            chmod -R a+rX "$candidate"
+
+            moved=false
+            promoted=false
+            rollback() {
+              if [ "$moved" = true ] && [ "$promoted" = false ]; then
+                echo 'Deployment failed; restoring the previous frontend.' >&2
+                mv "$backup" "$current" || echo 'Could not restore the previous frontend.' >&2
+              fi
+            }
+            trap rollback EXIT
+            if [ -e "$current" ] || [ -L "$current" ]; then
+              mv "$current" "$backup"
+              moved=true
+            fi
+            mv "$candidate" "$current"
+            promoted=true
+            trap - EXIT
+            rm -f "$archive"
+            if [ "$moved" = true ]; then
+              echo "Previous frontend retained at $backup"
+            fi
+            echo "Frontend deployed to $current"
