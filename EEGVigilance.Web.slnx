@@ -1,5 +1,7 @@
 <Solution>
   <Project Path="EEGVigilance.Api/EEGVigilance.Api.csproj" />
+  <Project Path="EEGVigilance.ApiClient/EEGVigilance.ApiClient.csproj" />
+  <Project Path="EEGVigilance.Repositories/EEGVigilance.Repositories.csproj" />
   <Project Path="EEGVigilance.Shared/EEGVigilance.Shared.csproj" />
   <Project Path="EEGVigilance.Web/EEGVigilance.Web.csproj" />
 </Solution>

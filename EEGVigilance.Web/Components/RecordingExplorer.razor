@@ -1,0 +1,240 @@
+@using EEGVigilance.ApiClient
+@using EEGVigilance.Shared.SeedData
+@using Refit
+@implements IDisposable
+@inject IEegVigilanceApi Api
+@inject ILogger<RecordingExplorer> Logger
+
+<section id="recordings" class="mx-auto max-w-7xl px-6 py-16 lg:px-10" aria-labelledby="recordings-title">
+    <div class="max-w-3xl">
+        <p class="text-sm font-semibold uppercase tracking-[0.18em] text-cyan-300">Dataset overview</p>
+        <h2 id="recordings-title" class="mt-4 text-3xl font-semibold text-white">Explore individual recordings.</h2>
+        <p class="mt-4 leading-7 text-slate-400">Recordings are ordered by mean PERCLOS, not by time or participant. Select a recording to request individual series.</p>
+    </div>
+
+    <div class="mt-8 grid gap-6 lg:grid-cols-2">
+        <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-6" aria-busy="@recordingsLoading.ToString().ToLowerInvariant()">
+            <h3 class="text-xl font-semibold text-white">Mean PERCLOS by recording</h3>
+            @if (recordingsLoading)
+            {
+                <LoadingIndicator Message="Loading recordings..." />
+            }
+            else if (recordingsError is not null)
+            {
+                <div role="alert" class="mt-4 text-sm text-red-200"><p>@recordingsError</p><button type="button" class="mt-2 underline" @onclick="LoadRecordingsAsync">Try again</button></div>
+            }
+            else if (recordings.Count == 0)
+            {
+                <p class="mt-4 text-sm text-slate-400">No recordings are available.</p>
+            }
+            else
+            {
+                <p class="mt-2 text-sm text-slate-400">Average eye closure (%) · sorted ascending</p>
+                <div class="mt-4 max-h-96 space-y-2 overflow-y-auto pr-2">
+                    @foreach (var recording in recordings.OrderBy(item => item.MeanPerclos))
+                    {
+                        <div class="grid grid-cols-[3rem_1fr_3.5rem] items-center gap-3 text-xs">
+                            <span class="font-medium text-slate-300">@recording.RecordingId</span>
+                            <div class="h-3 overflow-hidden rounded-full bg-slate-800" aria-hidden="true"><div class="h-full rounded-full bg-cyan-300" style="width: @PercentWidth(recording.MeanPerclos)"></div></div>
+                            <span class="text-right text-slate-300">@Percent(recording.MeanPerclos)</span>
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+
+        <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
+            <h3 class="text-xl font-semibold text-white">Select data</h3>
+            @if (metadataLoading)
+            {
+                <LoadingIndicator Message="Loading available channels and bands..." />
+            }
+            else if (metadataError is not null)
+            {
+                <div role="alert" class="mt-4 text-sm text-red-200"><p>@metadataError</p><button type="button" class="mt-2 underline" @onclick="LoadMetadataAsync">Try again</button></div>
+            }
+            else if (metadata is not null && recordings.Count > 0)
+            {
+                <div class="mt-5 grid gap-4 sm:grid-cols-3">
+                    <label class="text-sm text-slate-300">Recording
+                        <select class="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 p-2 text-white" @bind="recordingId" @bind:after="SelectionChanged">
+                            @foreach (var item in recordings) { <option value="@item.RecordingId">@item.RecordingId</option> }
+                        </select>
+                    </label>
+                    <label class="text-sm text-slate-300">Band
+                        <select class="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 p-2 text-white" @bind="band" @bind:after="SelectionChanged">
+                            @foreach (var item in metadata.Bands) { <option value="@item.Name">@item.Name</option> }
+                        </select>
+                    </label>
+                    <label class="text-sm text-slate-300">Channel
+                        <select class="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 p-2 text-white" @bind="channel" @bind:after="SelectionChanged">
+                            @for (var index = metadata.ChannelIndexBase; index < metadata.ChannelIndexBase + metadata.ChannelCount; index++) { <option value="@index">@index</option> }
+                        </select>
+                    </label>
+                </div>
+                <div class="mt-5 flex flex-wrap gap-3">
+                    <button type="button" class="rounded-lg bg-cyan-300 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-200 disabled:opacity-50" disabled="@eegLoading" @onclick="LoadEegAsync">Load EEG series</button>
+                    <button type="button" class="rounded-lg border border-slate-600 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-50" disabled="@perclosLoading" @onclick="LoadPerclosAsync">Load PERCLOS series</button>
+                </div>
+                <p class="mt-4 text-xs leading-5 text-amber-200">EEG and PERCLOS are displayed separately: temporal alignment has not been verified.</p>
+            }
+            else if (recordingsLoading)
+            {
+                <LoadingIndicator Message="Waiting for recordings..." />
+            }
+            else
+            {
+                <p class="mt-4 text-sm text-slate-400">Load recordings to select a series.</p>
+            }
+        </div>
+    </div>
+
+    @if (recordings.Count > 0)
+    {
+        <DistributionOverview Recordings="recordings" />
+    }
+
+    <div class="mt-6 grid gap-6 lg:grid-cols-2">
+        <article class="rounded-2xl border border-slate-800 bg-slate-900/70 p-6" aria-busy="@eegLoading.ToString().ToLowerInvariant()">
+            <h3 class="text-lg font-semibold text-white">EEG feature</h3>
+            @if (eegLoading) { <LoadingIndicator Message="Loading EEG series..." /> }
+            else if (eegError is not null) { <p role="alert" class="mt-4 text-sm text-red-200">@eegError</p> }
+            else if (eeg is not null) { <SeriesChart Values="eeg.Values" ChartLabel="@($"{eeg.RecordingId} · {eeg.Band} · channel {eeg.ChannelIndex} · {eeg.FeatureType}")" IndexBase="metadata!.WindowIndexBase" /> }
+            else { <p class="mt-4 text-sm text-slate-400">Choose a recording, band and channel, then load the EEG series.</p> }
+        </article>
+        <article class="rounded-2xl border border-slate-800 bg-slate-900/70 p-6" aria-busy="@perclosLoading.ToString().ToLowerInvariant()">
+            <h3 class="text-lg font-semibold text-white">PERCLOS reference</h3>
+            @if (perclosLoading) { <LoadingIndicator Message="Loading PERCLOS series..." /> }
+            else if (perclosError is not null) { <p role="alert" class="mt-4 text-sm text-red-200">@perclosError</p> }
+            else if (perclos is not null) { <p class="mt-3 text-sm text-slate-400">@perclos.RecordingId · ocular closure is an indirect reference, not a latent state.</p><PerclosRangeChart Values="perclos.Values" IndexBase="metadata!.WindowIndexBase" /> }
+            else { <p class="mt-4 text-sm text-slate-400">Choose a recording, then load its PERCLOS series.</p> }
+        </article>
+    </div>
+</section>
+
+@if (metadata is not null && metadata.Bands.Count > 0 && metadata.ChannelCount > 0 && recordings.Count > 0)
+{
+    <EegExplorer Recordings="recordings" Metadata="metadata" />
+    <RecordingComparison Recordings="recordings" Metadata="metadata" />
+}
+
+@code {
+    private readonly CancellationTokenSource lifetime = new();
+    private List<RecordingDto> recordings = [];
+    private DatasetMetadataDto? metadata;
+    private EegFeatureDto? eeg;
+    private PerclosDto? perclos;
+    private string recordingId = string.Empty;
+    private string band = string.Empty;
+    private int channel = 1;
+    private bool recordingsLoading = true;
+    private bool metadataLoading = true;
+    private bool eegLoading;
+    private bool perclosLoading;
+    private string? recordingsError;
+    private string? metadataError;
+    private string? eegError;
+    private string? perclosError;
+    private int selectionVersion;
+
+    protected override Task OnInitializedAsync() => Task.WhenAll(LoadRecordingsAsync(), LoadMetadataAsync());
+
+    private async Task LoadRecordingsAsync()
+    {
+        recordingsLoading = true;
+        recordingsError = null;
+        try
+        {
+            var response = await Api.GetRecordingsAsync(lifetime.Token);
+            recordings = response.Recordings;
+            if (string.IsNullOrEmpty(recordingId) && recordings.Count > 0) recordingId = recordings[0].RecordingId;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is ApiExceptionBase or HttpRequestException or TaskCanceledException)
+        {
+            Logger.LogWarning(ex, "Could not load recordings.");
+            recordingsError = "Unable to load recordings. Please try again.";
+        }
+        finally
+        {
+            recordingsLoading = false;
+            if (!lifetime.IsCancellationRequested) await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task LoadMetadataAsync()
+    {
+        metadataLoading = true;
+        metadataError = null;
+        try
+        {
+            metadata = await Api.GetDatasetMetadataAsync(lifetime.Token);
+            if (string.IsNullOrEmpty(band) && metadata.Bands.Count > 0) band = metadata.Bands[0].Name;
+            channel = metadata.ChannelIndexBase;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is ApiExceptionBase or HttpRequestException or TaskCanceledException)
+        {
+            Logger.LogWarning(ex, "Could not load dataset metadata.");
+            metadataError = "Unable to load dataset metadata. Please try again.";
+        }
+        finally
+        {
+            metadataLoading = false;
+            if (!lifetime.IsCancellationRequested) await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void SelectionChanged()
+    {
+        selectionVersion++;
+        eeg = null;
+        perclos = null;
+        eegError = null;
+        perclosError = null;
+    }
+
+    private async Task LoadEegAsync()
+    {
+        var version = selectionVersion;
+        eegLoading = true;
+        eegError = null;
+        eeg = null;
+        try
+        {
+            var result = await Api.GetEegSeriesAsync(recordingId, channel, band, lifetime.Token);
+            if (version == selectionVersion) eeg = result;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is ApiExceptionBase or HttpRequestException or TaskCanceledException)
+        {
+            Logger.LogWarning(ex, "Could not load the EEG series.");
+            if (version == selectionVersion) eegError = "Unable to load the EEG series. Please try again.";
+        }
+        finally { eegLoading = false; }
+    }
+
+    private async Task LoadPerclosAsync()
+    {
+        var version = selectionVersion;
+        perclosLoading = true;
+        perclosError = null;
+        perclos = null;
+        try
+        {
+            var result = await Api.GetPerclosAsync(recordingId, lifetime.Token);
+            if (version == selectionVersion) perclos = result;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is ApiExceptionBase or HttpRequestException or TaskCanceledException)
+        {
+            Logger.LogWarning(ex, "Could not load the PERCLOS series.");
+            if (version == selectionVersion) perclosError = "Unable to load the PERCLOS series. Please try again.";
+        }
+        finally { perclosLoading = false; }
+    }
+
+    private static string PercentWidth(double value) => (Math.Clamp(value, 0, 1) * 100).ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "%";
+    private static string Percent(double value) => (value * 100).ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + "%";
+    public void Dispose() => lifetime.Cancel();
+}

@@ -1,0 +1,35 @@
+@using System.Globalization
+
+<figure class="mt-4 overflow-x-auto">
+    <svg viewBox="0 0 640 @(Math.Max(90, Items.Count * 28 + 35))" class="min-w-[36rem] w-full" role="img" aria-label="PERCLOS distribution by recording, with quartiles, median and minimum and maximum">
+        @for (var index = 0; index < Items.Count; index++)
+        {
+            var item = Items[index];
+            var y = 20 + index * 28;
+            <g>
+            <text x="45" y="@(y + 4)" text-anchor="end" fill="#cbd5e1" font-size="11">@item.Id</text>
+            <line x1="@X(item.Stats.Min)" x2="@X(item.Stats.Max)" y1="@y" y2="@y" stroke="#94a3b8" stroke-width="2" />
+            <line x1="@X(item.Stats.Min)" x2="@X(item.Stats.Min)" y1="@(y - 6)" y2="@(y + 6)" stroke="#94a3b8" />
+            <line x1="@X(item.Stats.Max)" x2="@X(item.Stats.Max)" y1="@(y - 6)" y2="@(y + 6)" stroke="#94a3b8" />
+            <rect x="@X(item.Stats.Q1)" y="@(y - 7)" width="@Width(item.Stats.Q1, item.Stats.Q3)" height="14" fill="#22d3ee" fill-opacity="0.5" stroke="#67e8f9">
+                <title>@Description(item.Id, item.Stats)</title>
+            </rect>
+            <line x1="@X(item.Stats.Median)" x2="@X(item.Stats.Median)" y1="@(y - 7)" y2="@(y + 7)" stroke="white" stroke-width="2" />
+            </g>
+        }
+        <text x="55" y="@(Math.Max(80, Items.Count * 28 + 25))" fill="#94a3b8" font-size="11">0%</text>
+        <text x="625" y="@(Math.Max(80, Items.Count * 28 + 25))" text-anchor="end" fill="#94a3b8" font-size="11">100% PERCLOS</text>
+    </svg>
+    <figcaption class="mt-2 text-xs text-slate-400">Box: 25th–75th percentiles; line: median; whiskers: minimum–maximum. Hover over a box for values.</figcaption>
+    <details class="mt-3 text-sm text-slate-300"><summary class="cursor-pointer">Show distribution values</summary>
+        <ul class="mt-2 space-y-1">@foreach (var item in Items) { <li>@Description(item.Id, item.Stats)</li> }</ul>
+    </details>
+</figure>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<(string Id, SeriesStatistics Stats)> Items { get; set; } = [];
+    private static string Number(double value) => value.ToString("F2", CultureInfo.InvariantCulture);
+    private static string X(double value) => Number(55 + value * 570);
+    private static string Width(double min, double max) => Number((max - min) * 570);
+    private static string Description(string id, SeriesStatistics value) => $"{id}: min {value.Min:P1}, Q1 {value.Q1:P1}, median {value.Median:P1}, Q3 {value.Q3:P1}, max {value.Max:P1}, mean {value.Mean:P1}";
+}

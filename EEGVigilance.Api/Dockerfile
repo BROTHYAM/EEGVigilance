@@ -2,10 +2,12 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
 COPY EEGVigilance.Api/EEGVigilance.Api.csproj EEGVigilance.Api/
+COPY EEGVigilance.Repositories/EEGVigilance.Repositories.csproj EEGVigilance.Repositories/
 COPY EEGVigilance.Shared/EEGVigilance.Shared.csproj EEGVigilance.Shared/
 RUN dotnet restore EEGVigilance.Api/EEGVigilance.Api.csproj
 
 COPY EEGVigilance.Api/ EEGVigilance.Api/
+COPY EEGVigilance.Repositories/ EEGVigilance.Repositories/
 COPY EEGVigilance.Shared/ EEGVigilance.Shared/
 RUN dotnet publish EEGVigilance.Api/EEGVigilance.Api.csproj -c Release -o /app/publish --no-restore /p:UseAppHost=false
 

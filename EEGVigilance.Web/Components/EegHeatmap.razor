@@ -1,0 +1,74 @@
+@using EEGVigilance.Shared.Api
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+@inject ILogger<EegHeatmap> Logger
+
+<div class="mt-4 flex flex-wrap gap-2">
+    <button type="button" class="rounded-lg border border-cyan-500 px-3 py-2 text-sm" aria-pressed="@(!surface)" @onclick="() => SetMode(false)">Heatmap 2D</button>
+    <button type="button" class="rounded-lg border border-cyan-500 px-3 py-2 text-sm" aria-pressed="@surface" @onclick="() => SetMode(true)">3D surface</button>
+    @if (surface)
+    {
+        <button type="button" class="rounded-lg border border-slate-600 px-3 py-2 text-sm" @onclick="() => Rotate(-0.2, 0)">Rotate left</button>
+        <button type="button" class="rounded-lg border border-slate-600 px-3 py-2 text-sm" @onclick="() => Rotate(0.2, 0)">Rotate right</button>
+        <button type="button" class="rounded-lg border border-slate-600 px-3 py-2 text-sm" @onclick="() => Rotate(0, 0.15)">Tilt up</button>
+        <button type="button" class="rounded-lg border border-slate-600 px-3 py-2 text-sm" @onclick="() => Rotate(0, -0.15)">Tilt down</button>
+        <button type="button" class="rounded-lg border border-slate-600 px-3 py-2 text-sm" @onclick="() => Zoom(-0.1)">Zoom out</button>
+        <button type="button" class="rounded-lg border border-slate-600 px-3 py-2 text-sm" @onclick="() => Zoom(0.1)">Zoom in</button>
+    }
+</div>
+@if (error is not null) { <p role="alert" class="mt-3 text-red-200">@error</p> }
+<canvas @ref="canvas" class="mt-4 w-full rounded-lg" style="touch-action: @(surface ? "none" : "auto")" role="img" aria-label="EEG values by channel and window. Use the channel selector for an accessible series view."></canvas>
+<div class="mt-2 h-3 rounded" style="background: linear-gradient(to right, rgb(15,23,42), rgb(14,116,144), rgb(34,211,238), rgb(253,224,71))" aria-hidden="true"></div>
+<p class="mt-1 flex justify-between text-xs text-slate-400"><span>@Min.ToString("G5")</span><span>EEG feature value</span><span>@Max.ToString("G5")</span></p>
+<p class="mt-2 text-xs text-slate-400">@(surface ? "Drag to rotate. Surface uses at most 101 sampled windows; height and color share the scale above. This is not an anatomical map." : "Hover for a value; click a row to select its channel. Rows are channel indices, not electrode positions.")</p>
+
+@code {
+    [Parameter, EditorRequired] public EegHeatmapDto Data { get; set; } = default!;
+    [Parameter] public int IndexBase { get; set; }
+    [Parameter] public EventCallback<int> ChannelSelected { get; set; }
+    private ElementReference canvas;
+    private IJSObjectReference? module;
+    private IJSObjectReference? chart;
+    private DotNetObjectReference<EegHeatmap>? self;
+    private EegHeatmapDto? rendered;
+    private bool surface;
+    private double zoom = 1;
+    private string? error;
+    private double Min => Data.Rows.SelectMany(row => row.Values).DefaultIfEmpty().Min();
+    private double Max => Data.Rows.SelectMany(row => row.Values).DefaultIfEmpty().Max();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (ReferenceEquals(rendered, Data)) return;
+        try
+        {
+            module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/eeg-visualization.js");
+            if (chart is not null) { await chart.InvokeVoidAsync("dispose"); await chart.DisposeAsync(); }
+            self ??= DotNetObjectReference.Create(this);
+            chart = await module.InvokeAsync<IJSObjectReference>("create", canvas, Data, self, IndexBase);
+            rendered = Data;
+            surface = false;
+            zoom = 1;
+            error = null;
+        }
+        catch (JSException ex)
+        {
+            Logger.LogWarning(ex, "Could not render EEG visualization.");
+            error = "Unable to render the EEG visualization. Reload the page to try again.";
+            rendered = Data;
+            StateHasChanged();
+        }
+    }
+
+    [JSInvokable] public Task SelectChannel(int channel) => ChannelSelected.InvokeAsync(channel);
+    private async Task SetMode(bool value) { surface = value; if (chart is not null) await chart.InvokeVoidAsync("setMode", value ? "surface" : "heatmap"); }
+    private async Task Rotate(double x, double y) { if (chart is not null) await chart.InvokeVoidAsync("rotate", x, y); }
+    private async Task Zoom(double delta) { zoom = Math.Clamp(zoom + delta, 0.5, 1.5); if (chart is not null) await chart.InvokeVoidAsync("setZoom", zoom); }
+    public async ValueTask DisposeAsync()
+    {
+        if (chart is not null) { await chart.InvokeVoidAsync("dispose"); await chart.DisposeAsync(); }
+        if (module is not null) await module.DisposeAsync();
+        self?.Dispose();
+    }
+}

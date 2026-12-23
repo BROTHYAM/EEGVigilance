@@ -1,0 +1,84 @@
+@using System.Globalization
+
+@if (Values.Length > 0)
+{
+    <div class="mt-4 grid gap-3 sm:grid-cols-2">
+        <label class="text-sm text-slate-300">First window
+            <input type="number" class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 p-2" min="@IndexBase" max="@(IndexBase + Values.Length - 1)" @bind="first" @bind:after="UpdateRange" />
+        </label>
+        <label class="text-sm text-slate-300">Last window
+            <input type="number" class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 p-2" min="@IndexBase" max="@(IndexBase + Values.Length - 1)" @bind="last" @bind:after="UpdateRange" />
+        </label>
+    </div>
+    <div class="mt-3 flex flex-wrap gap-2">
+        <button type="button" class="rounded-lg border border-slate-600 px-3 py-1 text-sm hover:bg-slate-800" @onclick="Previous">Previous interval</button>
+        <button type="button" class="rounded-lg border border-slate-600 px-3 py-1 text-sm hover:bg-slate-800" @onclick="Next">Next interval</button>
+        <button type="button" class="rounded-lg border border-slate-600 px-3 py-1 text-sm hover:bg-slate-800" @onclick="Reset">Reset zoom</button>
+    </div>
+    <SeriesChart Values="selected" ChartLabel="PERCLOS (%)" AsPercentage="true" IndexBase="first" />
+    @if (statistics is not null)
+    {
+        <p class="mt-3 text-sm text-slate-300">Selected interval: mean @statistics.Mean.ToString("P1"), median @statistics.Median.ToString("P1"), minimum @statistics.Min.ToString("P1"), maximum @statistics.Max.ToString("P1").</p>
+        <label class="mt-3 block text-sm text-slate-300">Inspect window
+            <input type="range" class="mt-2 w-full" min="@first" max="@last" @bind="inspect" @bind:event="oninput" />
+        </label>
+        <p class="text-sm text-cyan-200">Window @inspect: @Values[inspect - IndexBase].ToString("P2", CultureInfo.InvariantCulture)</p>
+    }
+}
+else
+{
+    <p class="mt-4 text-sm text-slate-400">No PERCLOS values are available.</p>
+}
+
+@code {
+    [Parameter, EditorRequired] public double[] Values { get; set; } = [];
+    [Parameter] public int IndexBase { get; set; }
+    private double[]? previousValues;
+    private double[] selected = [];
+    private SeriesStatistics? statistics;
+    private int first;
+    private int last;
+    private int inspect;
+
+    protected override void OnParametersSet()
+    {
+        if (!ReferenceEquals(previousValues, Values))
+        {
+            previousValues = Values;
+            Reset();
+        }
+    }
+
+    private void Reset()
+    {
+        first = IndexBase;
+        last = IndexBase + Math.Max(0, Values.Length - 1);
+        UpdateRange();
+    }
+
+    private void UpdateRange()
+    {
+        if (Values.Length == 0) { selected = []; statistics = null; return; }
+        first = Math.Clamp(first, IndexBase, IndexBase + Values.Length - 1);
+        last = Math.Clamp(last, first, IndexBase + Values.Length - 1);
+        inspect = Math.Clamp(inspect, first, last);
+        selected = Values[(first - IndexBase)..(last - IndexBase + 1)];
+        statistics = SeriesStatistics.Calculate(selected);
+    }
+
+    private void Previous()
+    {
+        var length = last - first + 1;
+        first = Math.Max(IndexBase, first - length);
+        last = Math.Min(IndexBase + Values.Length - 1, first + length - 1);
+        UpdateRange();
+    }
+
+    private void Next()
+    {
+        var length = last - first + 1;
+        last = Math.Min(IndexBase + Values.Length - 1, last + length);
+        first = Math.Max(IndexBase, last - length + 1);
+        UpdateRange();
+    }
+}

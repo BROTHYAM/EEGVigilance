@@ -1,0 +1,119 @@
+@using EEGVigilance.ApiClient
+@using EEGVigilance.Shared.Api
+@using EEGVigilance.Shared.SeedData
+@using Refit
+@implements IDisposable
+@inject IEegVigilanceApi Api
+@inject ILogger<EegExplorer> Logger
+
+<section id="eeg-explorer" class="mx-auto max-w-7xl px-6 py-12 lg:px-10">
+    <p class="text-sm font-semibold uppercase tracking-[0.18em] text-cyan-300">EEG explorer</p>
+    <h2 class="mt-3 text-3xl font-semibold text-white">Explore channels and windows.</h2>
+    <p class="mt-3 text-sm text-slate-400">Features are smoothed spectral power estimates, not raw EEG voltages. Channel order does not represent anatomical position.</p>
+    <div class="mt-6 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
+        <div class="grid gap-4 sm:grid-cols-3">
+            <label class="text-sm text-slate-300">Recording <select class="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 p-2" @bind="recording" @bind:after="SelectionChanged">@foreach (var item in Recordings) { <option value="@item.RecordingId">@item.RecordingId</option> }</select></label>
+            <label class="text-sm text-slate-300">Band <select class="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 p-2" @bind="band" @bind:after="SelectionChanged">@foreach (var item in Metadata.Bands) { <option value="@item.Name">@item.Name (@item.MinHz–@item.MaxHz Hz)</option> }</select></label>
+            <label class="text-sm text-slate-300">Channel <select class="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 p-2" @bind="channel">@for (var index = Metadata.ChannelIndexBase; index < Metadata.ChannelIndexBase + Metadata.ChannelCount; index++) { <option value="@index">@index</option> }</select></label>
+        </div>
+        <button type="button" class="mt-4 rounded-lg bg-cyan-300 px-4 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50" disabled="@loading" @onclick="LoadAsync">Load EEG heatmap</button>
+        @if (loading) { <LoadingIndicator Message="Loading EEG heatmap..." /> }
+        else if (error is not null) { <p role="alert" class="mt-4 text-sm text-red-200">@error</p> }
+        else if (heatmap is not null)
+        {
+            <EegHeatmap Data="heatmap" IndexBase="Metadata.WindowIndexBase" ChannelSelected="SelectChannel" />
+            @if (SelectedRow is { } row) { <SeriesChart Values="row.Values" ChartLabel="@($"{heatmap.RecordingId} · {heatmap.Band} · channel {row.ChannelIndex}")" IndexBase="Metadata.WindowIndexBase" /> }
+            else { <p role="alert" class="mt-4 text-sm text-red-200">The selected channel is missing from this heatmap.</p> }
+        }
+    </div>
+    <div class="mt-6 rounded-2xl border border-slate-800 bg-slate-900/70 p-6" aria-busy="@summaryLoading.ToString().ToLowerInvariant()">
+        <h3 class="text-xl font-semibold text-white">Mean feature by band and channel</h3>
+        <p class="mt-2 text-sm text-slate-400">Mean across all windows for each channel and band, for the selected recording. Values are not normalized and scales may differ between bands.</p>
+        <button type="button" class="mt-4 rounded-lg border border-cyan-400 px-4 py-2 text-sm text-cyan-200 disabled:opacity-50" disabled="@summaryLoading" @onclick="LoadSummaryAsync">Load band summary</button>
+        @if (summaryLoading) { <LoadingIndicator Message="Calculating band summaries..." /> }
+        else if (summaryError is not null) { <p role="alert" class="mt-4 text-sm text-red-200">@summaryError</p> }
+        else if (summaries is not null)
+        {
+            <div class="mt-4 overflow-x-auto"><table class="w-full min-w-[36rem] text-left text-xs text-slate-100"><caption class="pb-2 text-left">Mean EEG feature values · @summaryRecording</caption><thead><tr><th class="p-2">Channel</th>@foreach (var item in Metadata.Bands) { <th class="p-2">@item.Name</th> }</tr></thead><tbody>
+                @foreach (var row in summaries[0].Rows)
+                {
+                    <tr class="border-t border-slate-800"><th class="p-2">@row.ChannelIndex</th>@foreach (var map in summaries) { var match = map.Rows.SingleOrDefault(r => r.ChannelIndex == row.ChannelIndex); var mean = match is null || match.Values.Length == 0 ? (double?)null : match.Values.Average(); <td class="p-2" style="@MeanStyle(mean)">@(mean?.ToString("G5") ?? "Missing")</td> }</tr>
+                }
+            </tbody></table></div>
+            <p class="mt-2 text-xs text-slate-400">Darker to brighter: lower to higher mean across this table. Scale: @summaryMin.ToString("G5") to @summaryMax.ToString("G5").</p>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<RecordingDto> Recordings { get; set; } = [];
+    [Parameter, EditorRequired] public DatasetMetadataDto Metadata { get; set; } = default!;
+    private readonly CancellationTokenSource lifetime = new();
+    private string recording = string.Empty;
+    private string band = string.Empty;
+    private int channel;
+    private EegHeatmapDto? heatmap;
+    private EegHeatmapDto[]? summaries;
+    private string summaryRecording = string.Empty;
+    private bool loading, summaryLoading;
+    private string? error, summaryError;
+    private int version;
+    private double summaryMin, summaryMax;
+    private EegHeatmapRowDto? SelectedRow => heatmap?.Rows.FirstOrDefault(row => row.ChannelIndex == channel);
+
+    private string MeanStyle(double? mean)
+    {
+        if (mean is null) return string.Empty;
+        var ratio = summaryMax == summaryMin ? 0.5 : Math.Clamp((mean.Value - summaryMin) / (summaryMax - summaryMin), 0, 1);
+        var opacity = (0.12 + ratio * 0.48).ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+        return $"background-color: rgba(8, 145, 178, {opacity})";
+    }
+
+    protected override void OnInitialized()
+    {
+        recording = Recordings[0].RecordingId;
+        band = Metadata.Bands[0].Name;
+        channel = Metadata.ChannelIndexBase;
+    }
+
+    private void SelectionChanged() { version++; heatmap = null; summaries = null; error = null; summaryError = null; }
+    private void SelectChannel(int value) => channel = value;
+    private async Task LoadAsync()
+    {
+        var current = version; loading = true; error = null; heatmap = null;
+        try
+        {
+            var result = await Api.GetHeatmapAsync(recording, band, lifetime.Token);
+            if (current == version) heatmap = result;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is ApiExceptionBase or HttpRequestException or TaskCanceledException)
+        {
+            Logger.LogWarning(ex, "Could not load EEG heatmap.");
+            if (current == version) error = "Unable to load EEG heatmap. Please try again.";
+        }
+        finally { loading = false; }
+    }
+    private async Task LoadSummaryAsync()
+    {
+        var current = version; var selectedRecording = recording; summaryLoading = true; summaryError = null; summaries = null;
+        try
+        {
+            var results = await Task.WhenAll(Metadata.Bands.Select(item => Api.GetHeatmapAsync(selectedRecording, item.Name, lifetime.Token)));
+            if (current == version)
+            {
+                var means = results.SelectMany(map => map.Rows).Where(row => row.Values.Length > 0).Select(row => row.Values.Average()).ToArray();
+                if (means.Length == 0 || means.Any(value => !double.IsFinite(value))) throw new InvalidDataException("EEG summaries contain no finite values.");
+                summaryMin = means.Min(); summaryMax = means.Max(); summaries = results; summaryRecording = selectedRecording;
+            }
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is ApiExceptionBase or HttpRequestException or TaskCanceledException or InvalidDataException)
+        {
+            Logger.LogWarning(ex, "Could not load EEG band summaries.");
+            if (current == version) summaryError = "Unable to load band summaries. Please try again.";
+        }
+        finally { summaryLoading = false; }
+    }
+    public void Dispose() => lifetime.Cancel();
+}

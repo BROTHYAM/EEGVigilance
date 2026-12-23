@@ -6,6 +6,7 @@ on:
       - master
     paths:
       - 'EEGVigilance.Api/**'
+      - 'EEGVigilance.Repositories/**'
       - 'EEGVigilance.Shared/**'
       - '.dockerignore'
       - '.github/workflows/deploy-api.yml'

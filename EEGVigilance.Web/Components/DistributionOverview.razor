@@ -1,0 +1,54 @@
+@using EEGVigilance.ApiClient
+@using EEGVigilance.Shared.SeedData
+@using Refit
+@implements IDisposable
+@inject IEegVigilanceApi Api
+@inject ILogger<DistributionOverview> Logger
+
+<article class="mt-6 rounded-2xl border border-slate-800 bg-slate-900/70 p-6" aria-busy="@loading.ToString().ToLowerInvariant()">
+    <h3 class="text-xl font-semibold text-white">PERCLOS distribution by recording</h3>
+    <p class="mt-2 text-sm text-slate-400">Compare the spread of ocular closure values across sessions. This view does not imply temporal alignment between sessions.</p>
+    <button type="button" class="mt-4 rounded-lg border border-cyan-400 px-4 py-2 text-sm text-cyan-200 disabled:opacity-50" disabled="@loading" @onclick="LoadAsync">@(items is null ? "Load distributions" : "Reload distributions")</button>
+    @if (loading) { <LoadingIndicator Message="Loading PERCLOS distributions..." /> }
+    else if (error is not null) { <p role="alert" class="mt-4 text-sm text-red-200">@error</p> }
+    else if (items is not null) { <BoxPlot Items="items" /> }
+</article>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<RecordingDto> Recordings { get; set; } = [];
+    private readonly CancellationTokenSource lifetime = new();
+    private List<(string Id, SeriesStatistics Stats)>? items;
+    private bool loading;
+    private string? error;
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        error = null;
+        try
+        {
+            using var gate = new SemaphoreSlim(4);
+            var tasks = Recordings.Select(async recording =>
+            {
+                await gate.WaitAsync(lifetime.Token);
+                try
+                {
+                    var data = await Api.GetPerclosAsync(recording.RecordingId, lifetime.Token);
+                    return (recording.RecordingId, Stats: SeriesStatistics.Calculate(data.Values));
+                }
+                finally { gate.Release(); }
+            });
+            items = (await Task.WhenAll(tasks)).OrderBy(item => item.Stats.Median).ToList();
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is ApiExceptionBase or HttpRequestException or TaskCanceledException or ArgumentException)
+        {
+            Logger.LogWarning(ex, "Could not load PERCLOS distributions.");
+            items = null;
+            error = "Unable to load distributions. Check the connection and try again.";
+        }
+        finally { loading = false; }
+    }
+
+    public void Dispose() => lifetime.Cancel();
+}

@@ -1,4 +1,5 @@
 using EEGVigilance.Api.SeedData;
+using EEGVigilance.Repositories;
 using MongoDB.Driver;
 
 var isSeedCommand = args.Any(argument => argument.StartsWith("--seed-", StringComparison.Ordinal));
@@ -25,17 +26,31 @@ if (string.IsNullOrWhiteSpace(databaseName))
 var mongoClient = new MongoClient(connectionString);
 builder.Services.AddSingleton<IMongoClient>(mongoClient);
 builder.Services.AddSingleton<IMongoDatabase>(mongoClient.GetDatabase(databaseName));
-
+builder.Services.AddEegVigilanceRepositories();
+builder.Services.AddControllers();
+builder.Services.AddResponseCompression();
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen();
 builder.Services.AddOpenApi();
+builder.Services.AddCors(options => options.AddPolicy("DevelopmentSwagger", policy =>
+    policy.SetIsOriginAllowed(_ => true).AllowAnyHeader().AllowAnyMethod()));
 
 var app = builder.Build();
 
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
+    app.UseSwagger();
+    app.UseSwaggerUI(options => options.SwaggerEndpoint("/swagger/v1/swagger.json", "EEGVigilance API v1"));
+    app.UseCors("DevelopmentSwagger");
+}
+else
+{
+    app.UseHttpsRedirection();
 }
 
-app.UseHttpsRedirection();
+app.UseResponseCompression();
+app.MapControllers();
 
 var summaries = new[]
 {

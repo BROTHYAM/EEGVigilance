@@ -1,0 +1,77 @@
+@using System.Globalization
+
+@if (Values.Length == 0)
+{
+    <p class="py-4 text-sm text-slate-400">No values are available for this series.</p>
+}
+else
+{
+    <figure class="mt-4">
+        <svg viewBox="0 0 640 220" class="h-auto w-full rounded-lg bg-slate-950" role="img" aria-label="@ChartLabel">
+            <line x1="55" y1="15" x2="55" y2="185" stroke="#64748b" />
+            <line x1="55" y1="185" x2="625" y2="185" stroke="#64748b" />
+            @if (AsPercentage)
+            {
+                <polygon points="@($"55,185 {Points} {LastX},185")" fill="#22d3ee" fill-opacity="0.16" />
+            }
+            <polyline points="@Points" fill="none" stroke="#67e8f9" stroke-width="2" vector-effect="non-scaling-stroke" />
+            @if (AsPercentage)
+            {
+                <line x1="55" x2="625" y1="@MeanY" y2="@MeanY" stroke="#fbbf24" stroke-dasharray="5 4"><title>Interval mean: @MeanValue.ToString("P2", CultureInfo.InvariantCulture)</title></line>
+            }
+            @foreach (var point in chartPoints)
+            {
+                <g><circle cx="@point.X" cy="@point.Y" r="4" fill="transparent"><title>Window @point.Index: @(AsPercentage ? point.Value.ToString("P2", CultureInfo.InvariantCulture) : point.Value.ToString("G6", CultureInfo.InvariantCulture))</title></circle></g>
+            }
+            <text x="50" y="20" text-anchor="end" fill="#cbd5e1" font-size="11">@Format(MaxValue)</text>
+            <text x="50" y="185" text-anchor="end" fill="#cbd5e1" font-size="11">@Format(MinValue)</text>
+            <text x="55" y="202" fill="#cbd5e1" font-size="11">@IndexBase</text>
+            <text x="625" y="202" text-anchor="end" fill="#cbd5e1" font-size="11">@(IndexBase + Values.Length - 1)</text>
+            <text x="340" y="216" text-anchor="middle" fill="#cbd5e1" font-size="11">Window index</text>
+        </svg>
+        <figcaption class="mt-2 text-xs text-slate-400">@ChartLabel · @Values.Length windows · vertical scale: @Format(MinValue) to @Format(MaxValue)@Unit</figcaption>
+        @if (AsPercentage) { <p class="mt-1 text-xs text-amber-200">Dashed line: mean over the displayed interval (@MeanValue.ToString("P1", CultureInfo.InvariantCulture)).</p> }
+    </figure>
+}
+
+@code {
+    [Parameter, EditorRequired] public double[] Values { get; set; } = [];
+    [Parameter, EditorRequired] public string ChartLabel { get; set; } = string.Empty;
+    [Parameter] public bool AsPercentage { get; set; }
+    [Parameter] public int IndexBase { get; set; }
+
+    private string Unit => AsPercentage ? "%" : string.Empty;
+    private double MinValue { get; set; }
+    private double MaxValue { get; set; }
+    private string Points { get; set; } = string.Empty;
+    private string LastX { get; set; } = "55";
+    private double MeanValue { get; set; }
+    private string MeanY => (185 - 170 * MeanValue).ToString("F2", CultureInfo.InvariantCulture);
+    private List<(string X, string Y, int Index, double Value)> chartPoints = [];
+
+    protected override void OnParametersSet()
+    {
+        if (Values.Length == 0) return;
+        MeanValue = Values.Average();
+        var factor = AsPercentage ? 100 : 1;
+        MinValue = AsPercentage ? 0 : Values.Min();
+        MaxValue = AsPercentage ? 100 : Values.Max();
+        if (MinValue == MaxValue)
+        {
+            var padding = Math.Max(Math.Abs(MinValue) * 0.05, 0.001);
+            MinValue -= padding;
+            MaxValue += padding;
+        }
+        var range = MaxValue - MinValue;
+        chartPoints = Values.Select((value, index) =>
+        {
+            var x = 55d + 570d * index / Math.Max(1, Values.Length - 1);
+            var y = range == 0 ? 100 : 185d - 170d * (value * factor - MinValue) / range;
+            return (x.ToString("F2", CultureInfo.InvariantCulture), y.ToString("F2", CultureInfo.InvariantCulture), IndexBase + index, value);
+        }).ToList();
+        Points = string.Join(" ", chartPoints.Select(point => $"{point.X},{point.Y}"));
+        LastX = chartPoints[^1].X;
+    }
+
+    private static string Format(double value) => value.ToString("G4", CultureInfo.InvariantCulture);
+}

@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\EEGVigilance.Shared\EEGVigilance.Shared.csproj" />
+    <ProjectReference Include="..\EEGVigilance.ApiClient\EEGVigilance.ApiClient.csproj" />
   </ItemGroup>
 
 </Project>

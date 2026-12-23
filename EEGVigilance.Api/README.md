@@ -32,7 +32,32 @@ The import is idempotent and uses unique indexes and upserts in batches. It does
 
 Keep MongoDB credentials in .NET User Secrets during development or environment variables in deployment; do not expose the connection string to the browser or log it. The Blazor landing page is a static preview and does not call the API or MongoDB.
 
+## Read API
+
+MongoDB access is implemented by `EEGVigilance.Repositories`; controllers only coordinate validation and HTTP responses. The API exposes:
+
+- `GET /api/dataset/metadata`
+- `GET /api/dashboard/summary`
+- `GET /api/recordings`
+- `GET /api/recordings/{id}`
+- `GET /api/recordings/{id}/perclos`
+- `GET /api/recordings/{id}/eeg?channel=1&band=Alpha`
+- `GET /api/recordings/{id}/heatmap?band=Alpha`
+
+Channel and band filters are validated against the imported metadata. Unknown recordings return 404; invalid filters return 400. Responses are gzip/deflate eligible through ASP.NET response compression and repositories project only needed fields. `EEGVigilance.ApiClient` provides the Refit interfaces and generated JSON serialization used by the browser.
+
+## Swagger UI in development
+
+Swagger UI is enabled only when `ASPNETCORE_ENVIRONMENT=Development`.
+
+- HTTP profile: `http://localhost:5080/swagger`
+- HTTPS profile: `https://localhost:7138/swagger`
+- OpenAPI JSON: `http://localhost:5080/swagger/v1/swagger.json` or `https://localhost:7138/swagger/v1/swagger.json`
+
+The ASP.NET Core OpenAPI document remains available at `/openapi/v1.json` in development. Swagger routes are intentionally unavailable in production and are not exposed through the deployment Nginx configuration.
+
 ## Docker
+
 
 Build from the solution directory; the build context must include both the API and Shared projects:
 
@@ -72,4 +97,4 @@ Before deploying, create `/home/data-visualization/finalProject/api.env` on the 
 
 The SSH account needs Docker and `curl`, and the server must accept SSH connections from the GitHub-hosted runner. Verify its CPU architecture is compatible with the image built on `ubuntu-latest` and use a supported Docker version. The workflow retains the previous container until the new one responds to `/weatherforecast`, and attempts to restore it if startup fails. That endpoint only tests API startup, not MongoDB access. A stale candidate or backup container blocks deployment until an administrator inspects it. Archives from failed deployments and old image tags may require manual cleanup after inspection.
 
-CentOS 7 is end-of-life; plan migration to a supported OS. The workflow deploys only the API; frontend publication, HTTPS, trusted proxy configuration and MongoDB connectivity checks remain separate.
+CentOS 7 is end-of-life; plan migration to a supported OS. The workflow deploys only the API. Frontend Nginx forwards same-origin `/api/` requests to this API on `127.0.0.1:5091`; update the server's included `EEGVigilance.Web/deployment/nginx-frontend.conf` before using the Refit client in the browser. HTTPS and forwarded-header trust remain separate reverse-proxy configuration concerns.

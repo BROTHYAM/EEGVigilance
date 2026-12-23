@@ -1,0 +1,76 @@
+@using EEGVigilance.ApiClient
+@using EEGVigilance.Shared.SeedData
+@using Refit
+@implements IDisposable
+@inject IEegVigilanceApi Api
+@inject ILogger<RecordingComparison> Logger
+
+<section id="comparison" class="mx-auto max-w-7xl px-6 py-12 lg:px-10">
+    <p class="text-sm font-semibold uppercase tracking-[0.18em] text-cyan-300">Compare recordings</p>
+    <h2 class="mt-3 text-3xl font-semibold text-white">Compare two sessions.</h2>
+    <p class="mt-3 text-sm text-slate-400">Descriptive comparisons only. Recording IDs do not necessarily represent distinct people; windows across recordings are not assumed to be simultaneous.</p>
+    <div class="mt-6 rounded-2xl border border-slate-800 bg-slate-900/70 p-6" aria-busy="@loading.ToString().ToLowerInvariant()">
+        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <label class="text-sm text-slate-300">Recording A <select class="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 p-2" @bind="first" @bind:after="SelectionChanged">@foreach (var item in Recordings) { <option value="@item.RecordingId">@item.RecordingId</option> }</select></label>
+            <label class="text-sm text-slate-300">Recording B <select class="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 p-2" @bind="second" @bind:after="SelectionChanged">@foreach (var item in Recordings) { <option value="@item.RecordingId">@item.RecordingId</option> }</select></label>
+            <label class="text-sm text-slate-300">EEG band <select class="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 p-2" @bind="band" @bind:after="SelectionChanged">@foreach (var item in Metadata.Bands) { <option value="@item.Name">@item.Name</option> }</select></label>
+            <label class="text-sm text-slate-300">EEG channel <select class="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 p-2" @bind="channel" @bind:after="SelectionChanged">@for (var index = Metadata.ChannelIndexBase; index < Metadata.ChannelIndexBase + Metadata.ChannelCount; index++) { <option value="@index">@index</option> }</select></label>
+        </div>
+        <button type="button" class="mt-4 rounded-lg bg-cyan-300 px-4 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50" disabled="@loading" @onclick="LoadAsync">Compare recordings</button>
+        @if (loading) { <LoadingIndicator Message="Loading comparison..." /> }
+        else if (error is not null) { <p role="alert" class="mt-4 text-sm text-red-200">@error</p> }
+        else if (perclos is not null && eeg is not null)
+        {
+            <h3 class="mt-6 text-lg font-semibold text-white">PERCLOS distributions</h3>
+            <BoxPlot Items="perclos" />
+            <h3 class="mt-6 text-lg font-semibold text-white">EEG feature summary · @resultBand · channel @resultChannel</h3>
+            <div class="mt-3 overflow-x-auto"><table class="w-full text-left text-sm text-slate-300"><thead><tr><th class="p-2">Recording</th><th class="p-2">Mean</th><th class="p-2">Median</th><th class="p-2">Minimum</th><th class="p-2">Maximum</th></tr></thead><tbody>@foreach (var item in eeg) { <tr class="border-t border-slate-800"><th class="p-2">@item.Id</th><td class="p-2">@item.Stats.Mean.ToString("G5")</td><td class="p-2">@item.Stats.Median.ToString("G5")</td><td class="p-2">@item.Stats.Min.ToString("G5")</td><td class="p-2">@item.Stats.Max.ToString("G5")</td></tr> }</tbody></table></div>
+            <p class="mt-3 text-xs text-slate-400">EEG and PERCLOS summaries are independent; no temporal association is inferred.</p>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<RecordingDto> Recordings { get; set; } = [];
+    [Parameter, EditorRequired] public DatasetMetadataDto Metadata { get; set; } = default!;
+    private readonly CancellationTokenSource lifetime = new();
+    private string first = string.Empty, second = string.Empty, band = string.Empty, resultBand = string.Empty;
+    private int channel, resultChannel, version;
+    private bool loading;
+    private string? error;
+    private List<(string Id, SeriesStatistics Stats)>? perclos, eeg;
+
+    protected override void OnInitialized()
+    {
+        first = Recordings[0].RecordingId;
+        second = Recordings[Math.Min(1, Recordings.Count - 1)].RecordingId;
+        band = Metadata.Bands[0].Name;
+        channel = Metadata.ChannelIndexBase;
+    }
+    private void SelectionChanged() { version++; perclos = null; eeg = null; error = null; }
+    private async Task LoadAsync()
+    {
+        var current = version; var a = first; var b = second; var selectedBand = band; var selectedChannel = channel;
+        loading = true; error = null; perclos = null; eeg = null;
+        try
+        {
+            var p1 = Api.GetPerclosAsync(a, lifetime.Token); var p2 = Api.GetPerclosAsync(b, lifetime.Token);
+            var e1 = Api.GetEegSeriesAsync(a, selectedChannel, selectedBand, lifetime.Token); var e2 = Api.GetEegSeriesAsync(b, selectedChannel, selectedBand, lifetime.Token);
+            await Task.WhenAll(p1, p2, e1, e2);
+            if (current == version)
+            {
+                perclos = [(a, SeriesStatistics.Calculate((await p1).Values)), (b, SeriesStatistics.Calculate((await p2).Values))];
+                eeg = [(a, SeriesStatistics.Calculate((await e1).Values)), (b, SeriesStatistics.Calculate((await e2).Values))];
+                resultBand = selectedBand; resultChannel = selectedChannel;
+            }
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is ApiExceptionBase or HttpRequestException or TaskCanceledException or ArgumentException)
+        {
+            Logger.LogWarning(ex, "Could not load recording comparison.");
+            if (current == version) error = "Unable to load the comparison. Please try again.";
+        }
+        finally { loading = false; }
+    }
+    public void Dispose() => lifetime.Cancel();
+}
